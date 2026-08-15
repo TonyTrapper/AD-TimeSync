@@ -130,15 +130,10 @@ start_vbox_host_sync() {
 
 sync_target() {
   local target="${1:-}"
+  local smb_time=""
 
   if [[ -z "$target" ]]; then
     usage
-  fi
-
-  if ! command -v ntpdate >/dev/null 2>&1; then
-    echo "[!] ntpdate is not installed."
-    echo "[*] Install it with: sudo apt install ntpdate -y"
-    exit 1
   fi
 
   stop_vbox_time_sync
@@ -146,11 +141,48 @@ sync_target() {
 
   echo "[*] Synchronizing system time with: $target"
 
-  if ntpdate -u "$target"; then
-    echo "[+] Time synchronization completed successfully."
+  # Method 1: NTP
+  if command -v ntpdate >/dev/null 2>&1; then
+    echo "[*] Trying NTP (UDP/123)..."
+
+    if ntpdate -u "$target"; then
+      echo "[+] Time synchronization completed successfully via NTP."
+      show_time
+      return 0
+    fi
+
+    echo "[!] NTP synchronization failed."
   else
-    echo "[!] Time synchronization failed."
-    echo "[!] Verify DNS resolution and UDP port 123 connectivity."
+    echo "[!] ntpdate is not installed. Skipping NTP."
+  fi
+
+  # Method 2: SMB
+  echo "[*] Falling back to SMB time (TCP/445)..."
+
+  if ! command -v nmap >/dev/null 2>&1; then
+    echo "[!] nmap is not installed."
+    exit 1
+  fi
+
+  smb_time="$(
+    nmap -Pn -p445 --script smb2-time "$target" 2>/dev/null \
+      | sed -n 's/.*date:[[:space:]]*\([^[:space:]]*\).*/\1/p' \
+      | head -n1
+  )"
+
+  if [[ -z "$smb_time" ]]; then
+    echo "[!] Could not obtain time through SMB."
+    echo "[!] NTP and SMB synchronization methods both failed."
+    exit 1
+  fi
+
+  echo "[+] SMB target time: $smb_time"
+  echo "[*] Setting system time..."
+
+  if date -u -s "$smb_time" >/dev/null; then
+    echo "[+] Time synchronization completed successfully via SMB."
+  else
+    echo "[!] Failed to set system time."
     exit 1
   fi
 
